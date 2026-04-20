@@ -1,0 +1,30 @@
+StockAI - Next-Day Forecast
+===========================
+
+1) Python setup (backend)
+
+   cd /path/to/stockAI
+   python3 -m venv venv
+   source venv/bin/activate
+   pip install -r requirements.txt
+
+2) Frontend setup
+
+   cd /path/to/stockAI/frontend
+   npm install
+
+3) Run both
+
+   cd /path/to/stockAI
+   chmod +x run.sh
+   ./run.sh
+
+4) Open
+
+   http://127.0.0.1:5173
+
+Notes
+-----
+- Data source is Yahoo Finance via yfinance (free; quotes can be delayed by exchange).
+- Forecasting uses free/open-source models (statsmodels + scikit-learn).
+- This is not financial advice.
