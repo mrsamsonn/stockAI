@@ -1,6 +1,6 @@
 # StockAI - Next-Day Stock Forecast (Free Data + Free Models)
 
-Predicts the **next trading session close** using only historical data up to the latest completed session.
+Predicts the **next trading session close** using historical **daily** data (a **lagging** pillar: trend and levels) plus free **RSS headlines** scored by VADER as a **leading** tilt. The headline tilt is bounded in percentage points and scales slightly with recent volatility vs longer horizon and with volume vs its recent median (a crude liquidity proxy).
 
 Built with:
 - **Backend:** FastAPI (Python)
@@ -24,7 +24,8 @@ Built with:
    - interval hit rate
    - model agreement spread
 4. Shows last 30-session prediction vs actual chart.
-5. Shows sector watchlist with quick bullish/bearish color cards.
+5. Shows sector watchlist with quick bullish/bearish color cards (confidence %, sorted by confidence after refresh).
+6. Surfaces **context notes**: what is modeled vs omitted (e.g. fundamentals, macro, behavioral crowding, ownership, order-book depth).
 
 ---
 
@@ -107,7 +108,7 @@ BACKEND_PORT=8000 npm run dev
 - Default `max_sessions=0` matches the full forecast (auto history, capped internally).
 - Response headline `bias` / `predicted_move_pct` / `predicted_next_close` are **overall** (price ensemble + the same bounded RSS/VADER news nudge). `price_model_*` fields are the model-only side.
 
-Used by watchlist cards (each refresh fetches news for that ticker). The sidebar shows overall **Bullish** / **Bearish** / **Neutral** with color, plus **Confidence %** from the same quick-bias payload. Within each sector, tickers sort by **highest confidence first** after a refresh.
+Used by watchlist cards (each refresh fetches news for that ticker). The sidebar shows overall **Bullish** / **Bearish** / **Neutral** with color, **expected move** (e.g. “expected up 1.2%” / “expected down 0.4%”, vs prior session close), and **Confidence %** from the same quick-bias payload. Within each sector, tickers sort by **highest confidence first** after a refresh.
 
 ---
 

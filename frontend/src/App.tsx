@@ -164,6 +164,7 @@ export default function App() {
                       let bg = "rgba(142,160,191,0.08)";
                       let border = "rgba(142,160,191,0.35)";
                       let biasLabel = "";
+                      let moveLabel: string | null = null;
                       let confLabel: string | null = null;
                       if (q && "error" in q) {
                         bg = "rgba(239,68,68,0.08)";
@@ -178,6 +179,13 @@ export default function App() {
                           border = "rgba(239,68,68,0.45)";
                         }
                         biasLabel = q.bias === "bullish" ? "Bullish" : q.bias === "bearish" ? "Bearish" : "Neutral";
+                        const p = q.predicted_move_pct;
+                        moveLabel =
+                          q.bias === "bullish"
+                            ? `expected up ${Math.abs(p).toFixed(2)}%`
+                            : q.bias === "bearish"
+                              ? `expected down ${Math.abs(p).toFixed(2)}%`
+                              : `expected ${p >= 0 ? "+" : ""}${p.toFixed(2)}%`;
                         confLabel = `Confidence ${q.confidence_score.toFixed(1)}%`;
                       } else {
                         biasLabel = "click to load";
@@ -203,6 +211,7 @@ export default function App() {
                           <div className="mono" style={{ fontWeight: 700 }}>{s}</div>
                           <div style={{ fontSize: "0.72rem", color: "var(--muted)", lineHeight: 1.35 }}>
                             <div>{biasLabel}</div>
+                            {moveLabel !== null && <div className="mono">{moveLabel}</div>}
                             {confLabel !== null && <div className="mono">{confLabel}</div>}
                           </div>
                         </button>
@@ -218,11 +227,10 @@ export default function App() {
       <main>
       <h1 style={{ margin: "0 0 0.35rem", fontSize: "1.8rem" }}>StockAI — Next-Day Forecast</h1>
       <p style={{ margin: "0 0 1.2rem", color: "var(--muted)", maxWidth: 900 }}>
-        Predicts next session close from historical daily data (free Yahoo via <span className="mono">yfinance</span>). The{" "}
-        <strong style={{ color: "var(--text)" }}>price ensemble</strong> sets the full expected move; headlines add a{" "}
-        <strong style={{ color: "var(--text)" }}>small nudge</strong> (mean VADER score × 0.65, then clipped to at most ±0.50 percentage points on that move), so{" "}
-        <strong style={{ color: "var(--text)" }}>price dominates magnitude</strong> and news mainly tilts borderline calls. Price-only vs overall figures are both shown below. Includes
-        confidence, model breakdown, and 30-day walk-forward validation.
+        Uses free Yahoo data (<span className="mono">yfinance</span>): <strong style={{ color: "var(--text)" }}>lagging</strong> daily closes drive most of the next-close
+        forecast (trend / levels); <strong style={{ color: "var(--text)" }}>leading</strong> RSS headlines (VADER) add a bounded tilt to the expected move, with a slightly
+        wider cap when short-term volatility is elevated or volume looks thin vs its recent median. Fundamentals, macro, crowding, and ownership are{" "}
+        <strong style={{ color: "var(--text)" }}>not</strong> modeled—see context notes after you run a forecast. Includes confidence, model breakdown, and 30-day validation.
       </p>
 
       <form onSubmit={onSubmit} className="card" style={{ padding: "0.9rem", marginBottom: "1rem", display: "flex", gap: "0.7rem", flexWrap: "wrap" }}>
@@ -280,9 +288,11 @@ export default function App() {
               value={`${data.sentiment_adjusted_bias} (${data.sentiment_adjusted_move_pct >= 0 ? "+" : ""}${data.sentiment_adjusted_move_pct.toFixed(2)}%)`}
               valueColor={biasColor(data.sentiment_adjusted_bias)}
             />
+            <K label="20d ann. volatility (closes)" value={`${data.annualized_volatility_20d_pct.toFixed(1)}%`} />
+            <K label="Last vol vs ~60d median" value={`${data.volume_last_vs_median_60d.toFixed(2)}×`} />
             <K
               label="News nudge (on move %)"
-              value={`${(data.sentiment_adjusted_move_pct - data.predicted_move_pct >= 0 ? "+" : "")}${(data.sentiment_adjusted_move_pct - data.predicted_move_pct).toFixed(2)} pp · cap ±0.50 pp`}
+              value={`${(data.sentiment_adjusted_move_pct - data.predicted_move_pct >= 0 ? "+" : "")}${(data.sentiment_adjusted_move_pct - data.predicted_move_pct).toFixed(2)} pp · cap ±${data.news_nudge_cap_pp.toFixed(2)} pp (×${data.news_nudge_score_multiplier.toFixed(2)} on score)`}
             />
             <K label="Price-only next close (ensemble)" value={`${data.currency} ${data.predicted_next_close.toFixed(2)}`} />
             <K
@@ -303,6 +313,15 @@ export default function App() {
             <K label="95% Interval" value={`${data.prediction_interval_low.toFixed(2)} to ${data.prediction_interval_high.toFixed(2)}`} />
             <K label="Interval Hit Rate" value={`${data.interval_hit_rate_pct.toFixed(1)}%`} />
             <K label="History Days Used" value={String(data.history_days_used)} />
+          </div>
+
+          <div className="card" style={{ padding: "0.95rem 1rem", marginBottom: "1rem" }}>
+            <div style={{ fontWeight: 700, marginBottom: "0.4rem" }}>Leading vs lagging — and what we do not model</div>
+            <ul style={{ margin: 0, paddingLeft: "1.1rem", lineHeight: 1.55 }}>
+              {data.context_notes.map((t, i) => (
+                <li key={i}>{t}</li>
+              ))}
+            </ul>
           </div>
 
           <div className="card" style={{ padding: "0.95rem 1rem", marginBottom: "1rem" }}>

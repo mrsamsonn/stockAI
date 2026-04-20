@@ -52,6 +52,16 @@ export type NextDayForecastResponse = {
   reasonings: string[];
   methodology: string;
   history_last_30: HistoricalPredictionPoint[];
+  /** ~20d close-to-close volatility, annualized, percent. */
+  annualized_volatility_20d_pct: number;
+  /** Last session volume / median volume over last up-to-60 sessions. */
+  volume_last_vs_median_60d: number;
+  /** Absolute cap (percentage points) used when clipping the news nudge. */
+  news_nudge_cap_pp: number;
+  /** Effective multiplier on mean headline sentiment before clipping. */
+  news_nudge_score_multiplier: number;
+  /** Leading vs lagging framing + liquidity + limitations. */
+  context_notes: string[];
 };
 
 export type NewsSentimentItem = {

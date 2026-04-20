@@ -9,6 +9,11 @@ Forecasting stack (all free/open-source):
 - Holt exponential smoothing (statsmodels)
 - HistGradientBoostingRegressor (scikit-learn)
 - Linear trend anchor
+
+Framing:
+- Historical prices are treated as a *lagging* pillar (trend / levels from completed sessions).
+- News sentiment is a *leading* tilt on the very next step: bounded in percentage points, with
+  modest extra room when short-term volatility is elevated or recent volume is thin vs median.
 """
 
 from __future__ import annotations
@@ -92,6 +97,11 @@ class NextDayForecastResponse(BaseModel):
     reasonings: List[str]
     methodology: str
     history_last_30: List[HistoricalPredictionPoint]
+    annualized_volatility_20d_pct: float
+    volume_last_vs_median_60d: float
+    news_nudge_cap_pp: float
+    news_nudge_score_multiplier: float
+    context_notes: List[str]
 
 
 class QuickBiasResponse(BaseModel):
@@ -291,6 +301,62 @@ def _fetch_daily(symbol: str) -> Tuple[pd.DataFrame, dict[str, Any]]:
     return df.sort_index(), info
 
 
+def _market_context(train: pd.DataFrame) -> dict[str, Any]:
+    """Recent volatility + volume vs median as free proxies for regime and tradability."""
+    close = train["Close"].astype(float)
+    vol_s = train["Volume"].astype(float)
+    rets = close.pct_change().dropna()
+    if len(rets) < 3:
+        dv20 = 0.015
+        dv60 = 0.015
+    else:
+        tail20 = rets.tail(min(20, len(rets)))
+        dv20 = float(tail20.std())
+        tail60 = rets.tail(min(60, len(rets)))
+        dv60 = float(tail60.std()) if len(tail60) >= 8 else dv20
+    vol_ratio = float(np.clip(dv20 / max(dv60, 1e-12), 0.25, 4.0))
+    ann20 = float(dv20 * np.sqrt(252.0) * 100.0)
+
+    med_window = min(60, max(20, len(vol_s)))
+    med_v = float(vol_s.tail(med_window).median()) if len(vol_s) >= 5 else float(vol_s.median())
+    last_v = float(vol_s.iloc[-1])
+    vr = float(last_v / max(med_v, 1.0))
+
+    if vr < 0.45:
+        liq_txt = "Last session volume is below its recent median (lighter tape; headlines can move price more per dollar traded)."
+    elif vr > 1.65:
+        liq_txt = "Last session volume is elevated vs its recent median (heavier two-way flow)."
+    else:
+        liq_txt = "Last session volume is near a typical range vs its recent median."
+
+    return {
+        "daily_vol_20": dv20,
+        "daily_vol_60": dv60,
+        "vol_ratio_20_60": vol_ratio,
+        "ann_vol_20_pct": ann20,
+        "volume_ratio_last_median": vr,
+        "liquidity_sentence": liq_txt,
+    }
+
+
+def _sentiment_nudge_from_score(news_score: float, ctx: dict[str, Any]) -> Tuple[float, float, float]:
+    """
+    Leading-news tilt (percentage points on total expected move).
+    Cap and multiplier rise modestly when 20d vol runs above 60d vol or volume is thin—
+    aligning with sentiment as a short-term driver without overpowering the lagging price stack.
+    """
+    vol_r = float(ctx["vol_ratio_20_60"])
+    vr = float(ctx["volume_ratio_last_median"])
+    vol_stretch = float(np.clip((vol_r - 0.55) / 1.0, 0.0, 1.2))
+    cap_base = 0.42 + 0.36 * vol_stretch
+    liq_stretch = float(np.clip(1.05 / max(vr, 0.28), 1.0, 1.32))
+    cap = float(np.clip(cap_base * liq_stretch, 0.38, 1.02))
+    mult = float(np.clip(0.58 + 0.28 * vol_stretch, 0.52, 0.95) * min(1.12, liq_stretch))
+    raw = float(news_score * mult)
+    impact = float(np.clip(raw, -cap, cap))
+    return impact, cap, mult
+
+
 def _news_urls(symbol: str, company_name: str) -> List[str]:
     q_sym = quote_plus(f"{symbol} stock")
     q_name = quote_plus(f"{company_name} stock")
@@ -464,8 +530,8 @@ def build_next_day_forecast(symbol: str, max_sessions: int = 0) -> NextDayForeca
     news_score, news_label, headlines_used, sources_used, sample_headlines, news_items = _fetch_news_sentiment(
         s, company_name
     )
-    # Sentiment impact is a bounded nudge on expected move (in % points), not a replacement for price models.
-    sentiment_impact_pct = float(np.clip(news_score * 0.65, -0.5, 0.5))
+    ctx = _market_context(train)
+    sentiment_impact_pct, nudge_cap, nudge_mult = _sentiment_nudge_from_score(news_score, ctx)
     sentiment_adjusted_move_pct = float(move_pct + sentiment_impact_pct)
     sentiment_adjusted_next_close = as_of_close * (1.0 + sentiment_adjusted_move_pct / 100.0)
     sentiment_adjusted_bias = (
@@ -484,6 +550,15 @@ def build_next_day_forecast(symbol: str, max_sessions: int = 0) -> NextDayForeca
     score_interval = min(100.0, max(0.0, interval_hit_rate))
     confidence = round(0.45 * score_hit + 0.25 * score_mape + 0.20 * score_agree + 0.10 * score_interval, 2)
 
+    regime_pen = 0.0
+    if float(ctx["vol_ratio_20_60"]) > 1.45:
+        regime_pen += 2.0
+    if float(ctx["volume_ratio_last_median"]) < 0.35:
+        regime_pen += 2.5
+    if float(ctx["volume_ratio_last_median"]) > 2.2:
+        regime_pen += 1.0
+    confidence = round(float(np.clip(confidence - regime_pen, 0.0, 100.0)), 2)
+
     if confidence >= 75:
         conf_level = "high"
     elif confidence >= 55:
@@ -492,22 +567,31 @@ def build_next_day_forecast(symbol: str, max_sessions: int = 0) -> NextDayForeca
         conf_level = "low"
 
     reasonings = [
-        f"As-of close ({as_of_date}) is {as_of_close:.4f} {info.get('currency', 'USD')}; model forecast for next session close is {pred:.4f}.",
-        f"Price-model move is {move_abs:+.4f} ({move_pct:+.2f}%) vs latest close => {price_model_bias} bias.",
-        f"News sentiment score is {news_score:+.3f} ({news_label}) from {headlines_used} headlines / {sources_used} sources.",
-        f"News nudge on the price-model move is {sentiment_impact_pct:+.2f} percentage points (mean score × 0.65, clipped to ±0.50 pp); "
-        f"price move ({move_pct:+.2f}%) is primary. Overall move {sentiment_adjusted_move_pct:+.2f}% => {sentiment_adjusted_bias} bias.",
+        f"As-of close ({as_of_date}) is {as_of_close:.4f} {info.get('currency', 'USD')}; lagging price stack forecasts next session close at {pred:.4f}.",
+        f"Lagging signal: price-model move {move_abs:+.4f} ({move_pct:+.2f}%) vs latest close => {price_model_bias} bias (trend/levels from history).",
+        f"Leading signal: news sentiment {news_score:+.3f} ({news_label}) from {headlines_used} headlines / {sources_used} sources.",
+        f"News nudge (leading tilt) is {sentiment_impact_pct:+.2f} pp on expected move (score × {nudge_mult:.2f}, clipped to ±{nudge_cap:.2f} pp; "
+        f"cap widens slightly when 20d vol > 60d vol or volume is thin). Overall move {sentiment_adjusted_move_pct:+.2f}% => {sentiment_adjusted_bias} bias.",
+        f"Free proxies: ~{ctx['ann_vol_20_pct']:.1f}% ann. vol (20d closes), last volume {ctx['volume_ratio_last_median']:.2f}× vs {min(60, len(train))}d median. {ctx['liquidity_sentence']}",
         f"Validation (last {len(hist_points)} sessions): direction hit rate {hit_rate:.1f}%, MAE {mae:.4f}, RMSE {rmse:.4f}, MAPE {mape:.2f}%.",
         f"Model agreement standard deviation is {agreement_std:.4f}; tighter agreement means more stability.",
         f"95% interval estimate is [{lo:.4f}, {hi:.4f}] with historical interval hit rate {interval_hit_rate:.1f}%.",
     ]
 
+    context_notes = [
+        "Lagging pillar: the ensemble is fit on completed daily closes—useful for structure, trend persistence, and rough technical levels.",
+        "Leading pillar: headlines tilt the next session’s expected move; weight is still bounded so prices—not stories—carry most of the magnitude.",
+        ctx["liquidity_sentence"],
+        "Not captured with free data here: earnings/cash-flow trajectory, dividends, macro rates and inflation, crowding/herding, "
+        "institutional vs retail ownership, and full order-book depth beyond volume.",
+    ]
+
     methodology = (
-        "Forecast blends ARIMA, exponential smoothing, and gradient boosting with a linear anchor. "
-        "Free-news sentiment (RSS + VADER) adds at most ±0.50 percentage points to the model’s expected move "
-        "(mean compound score × 0.65, then clipped), so price models carry almost all of the magnitude. "
-        "All models use historical daily closes through the latest completed session. "
-        "Confidence uses walk-forward performance, model agreement, and interval calibration."
+        "Daily closes feed a lagging ensemble (ARIMA, exponential smoothing, gradient boosting, linear anchor) for the bulk of the next-close move. "
+        "RSS headlines (VADER) provide a leading tilt: a bounded percentage-point nudge whose cap scales up modestly when 20d volatility runs "
+        "above 60d volatility or when last-session volume is thin vs its recent median (liquidity proxy). "
+        "Confidence blends walk-forward error, model agreement, interval calibration, and small penalties for volatile or very thin-volume regimes. "
+        "Fundamentals, behavior, and ownership are not modeled—see context notes in the API/UI."
     )
 
     return NextDayForecastResponse(
@@ -545,6 +629,11 @@ def build_next_day_forecast(symbol: str, max_sessions: int = 0) -> NextDayForeca
         reasonings=reasonings,
         methodology=methodology,
         history_last_30=hist_points,
+        annualized_volatility_20d_pct=round(float(ctx["ann_vol_20_pct"]), 2),
+        volume_last_vs_median_60d=round(float(ctx["volume_ratio_last_median"]), 4),
+        news_nudge_cap_pp=round(float(nudge_cap), 4),
+        news_nudge_score_multiplier=round(float(nudge_mult), 4),
+        context_notes=context_notes,
     )
 
 
@@ -571,7 +660,8 @@ def build_quick_bias(symbol: str, max_sessions: int = 0) -> QuickBiasResponse:
 
     company_name = str(info.get("shortName") or info.get("longName") or s)
     news_score, _, _, _, _, _ = _fetch_news_sentiment(s, company_name)
-    sentiment_impact_pct = float(np.clip(news_score * 0.65, -0.5, 0.5))
+    ctx = _market_context(train)
+    sentiment_impact_pct, _, _ = _sentiment_nudge_from_score(news_score, ctx)
     overall_move_pct = float(move_pct + sentiment_impact_pct)
     overall_close = as_of_close * (1.0 + overall_move_pct / 100.0)
     bias = (
