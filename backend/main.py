@@ -15,14 +15,17 @@ from __future__ import annotations
 
 from datetime import date as date_type
 from datetime import datetime, timezone
+from urllib.parse import quote_plus
 from typing import Any, List, Optional, Tuple
 
+import feedparser
 import numpy as np
 import pandas as pd
 import yfinance as yf
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 
 app = FastAPI(title="StockAI Next-Day Forecast API", version="2.0.0")
 
@@ -64,7 +67,16 @@ class NextDayForecastResponse(BaseModel):
     predicted_next_close: float
     predicted_move_abs: float
     predicted_move_pct: float
-    bias: str
+    price_model_bias: str
+    sentiment_adjusted_bias: str
+    sentiment_adjusted_move_pct: float
+    sentiment_adjusted_next_close: float
+    news_sentiment_score: float
+    news_sentiment_label: str
+    news_headlines_used: int
+    news_sources_used: int
+    news_sample_headlines: List[str]
+    news_items: List["NewsSentimentItem"]
     prediction_interval_low: float
     prediction_interval_high: float
     confidence_score: float
@@ -92,6 +104,15 @@ class QuickBiasResponse(BaseModel):
     predicted_move_pct: float
     bias: str
     confidence_score: float
+
+
+_VADER = SentimentIntensityAnalyzer()
+
+
+class NewsSentimentItem(BaseModel):
+    headline: str
+    source: str
+    sentiment_score: float
 
 
 def _safe_symbol(raw: str) -> str:
@@ -263,6 +284,70 @@ def _fetch_daily(symbol: str) -> Tuple[pd.DataFrame, dict[str, Any]]:
     return df.sort_index(), info
 
 
+def _news_urls(symbol: str, company_name: str) -> List[str]:
+    q_sym = quote_plus(f"{symbol} stock")
+    q_name = quote_plus(f"{company_name} stock")
+    return [
+        f"https://feeds.finance.yahoo.com/rss/2.0/headline?s={symbol}&region=US&lang=en-US",
+        f"https://news.google.com/rss/search?q={q_sym}&hl=en-US&gl=US&ceid=US:en",
+        f"https://news.google.com/rss/search?q={q_name}&hl=en-US&gl=US&ceid=US:en",
+        "http://feeds.reuters.com/reuters/businessNews",
+    ]
+
+
+def _headline_sentiment(headline: str) -> float:
+    return float(_VADER.polarity_scores(headline).get("compound", 0.0))
+
+
+def _fetch_news_sentiment(
+    symbol: str, company_name: str, max_headlines: int = 30
+) -> Tuple[float, str, int, int, List[str], List[NewsSentimentItem]]:
+    seen: set[str] = set()
+    scored: List[Tuple[str, float, str]] = []
+    sources: set[str] = set()
+    for url in _news_urls(symbol, company_name):
+        try:
+            feed = feedparser.parse(url)
+        except Exception:
+            continue
+        entries = getattr(feed, "entries", []) or []
+        for entry in entries:
+            title = str(getattr(entry, "title", "")).strip()
+            if not title:
+                continue
+            norm = title.lower()
+            if norm in seen:
+                continue
+            seen.add(norm)
+            src = str(getattr(entry, "source", {}).get("title") or getattr(feed, "feed", {}).get("title") or "unknown").strip()
+            score = _headline_sentiment(title)
+            scored.append((title, score, src))
+            sources.add(src)
+            if len(scored) >= max_headlines:
+                break
+        if len(scored) >= max_headlines:
+            break
+
+    if not scored:
+        return 0.0, "neutral", 0, 0, [], []
+
+    values = np.array([x[1] for x in scored], dtype=float)
+    mean_score = float(np.mean(values))
+    # Label thresholds tuned to avoid overreacting to weak language.
+    if mean_score > 0.08:
+        label = "bullish"
+    elif mean_score < -0.08:
+        label = "bearish"
+    else:
+        label = "neutral"
+    samples = [x[0] for x in scored[:6]]
+    items = [
+        NewsSentimentItem(headline=h, source=(src or "unknown"), sentiment_score=round(sc, 4))
+        for h, sc, src in scored
+    ]
+    return round(mean_score, 4), label, len(scored), len([s for s in sources if s]), samples, items
+
+
 def _walk_forward_validation(df: pd.DataFrame, max_sessions: int, n_days: int = 30) -> Tuple[List[HistoricalPredictionPoint], float, float, float, float, float]:
     if len(df) < 40:
         return [], 0.0, 0.0, 0.0, 0.0, 0.0
@@ -363,10 +448,22 @@ def build_next_day_forecast(symbol: str, max_sessions: int = 0) -> NextDayForeca
 
     move_abs = pred - as_of_close
     move_pct = move_abs / max(abs(as_of_close), 1e-9) * 100.0
-    bias = "bullish" if move_abs > 0 else "bearish" if move_abs < 0 else "neutral"
+    price_model_bias = "bullish" if move_abs > 0 else "bearish" if move_abs < 0 else "neutral"
 
     hist_points, hit_rate, mae, rmse, mape, interval_hit_rate = _walk_forward_validation(train, max_sessions=max_sessions, n_days=30)
     agreement_std = float(np.std([c.predicted_close for c in components])) if len(components) > 1 else 0.0
+
+    company_name = str(info.get("shortName") or info.get("longName") or s)
+    news_score, news_label, headlines_used, sources_used, sample_headlines, news_items = _fetch_news_sentiment(
+        s, company_name
+    )
+    # Sentiment impact is a bounded nudge on expected move (in % points), not a replacement for price models.
+    sentiment_impact_pct = float(np.clip(news_score * 0.65, -0.5, 0.5))
+    sentiment_adjusted_move_pct = float(move_pct + sentiment_impact_pct)
+    sentiment_adjusted_next_close = as_of_close * (1.0 + sentiment_adjusted_move_pct / 100.0)
+    sentiment_adjusted_bias = (
+        "bullish" if sentiment_adjusted_move_pct > 0 else "bearish" if sentiment_adjusted_move_pct < 0 else "neutral"
+    )
 
     residual = np.diff(closes)
     sigma = float(np.std(residual)) if len(residual) > 3 else float(np.std(closes[-20:])) * 0.6
@@ -389,14 +486,17 @@ def build_next_day_forecast(symbol: str, max_sessions: int = 0) -> NextDayForeca
 
     reasonings = [
         f"As-of close ({as_of_date}) is {as_of_close:.4f} {info.get('currency', 'USD')}; model forecast for next session close is {pred:.4f}.",
-        f"Predicted move is {move_abs:+.4f} ({move_pct:+.2f}%) vs latest close => {bias} bias.",
+        f"Price-model move is {move_abs:+.4f} ({move_pct:+.2f}%) vs latest close => {price_model_bias} bias.",
+        f"News sentiment score is {news_score:+.3f} ({news_label}) from {headlines_used} headlines / {sources_used} sources; "
+        f"sentiment-adjusted move is {sentiment_adjusted_move_pct:+.2f}% => {sentiment_adjusted_bias} bias.",
         f"Validation (last {len(hist_points)} sessions): direction hit rate {hit_rate:.1f}%, MAE {mae:.4f}, RMSE {rmse:.4f}, MAPE {mape:.2f}%.",
         f"Model agreement standard deviation is {agreement_std:.4f}; tighter agreement means more stability.",
         f"95% interval estimate is [{lo:.4f}, {hi:.4f}] with historical interval hit rate {interval_hit_rate:.1f}%.",
     ]
 
     methodology = (
-        "Forecast blends ARIMA, exponential smoothing, and gradient boosting with a linear anchor. "
+        "Forecast blends ARIMA, exponential smoothing, and gradient boosting with a linear anchor, "
+        "then applies a bounded adjustment from free-news sentiment (RSS headlines scored by VADER). "
         "All models are trained only on historical daily closes up to the latest completed session. "
         "Confidence uses walk-forward performance, model agreement, and interval calibration."
     )
@@ -411,7 +511,16 @@ def build_next_day_forecast(symbol: str, max_sessions: int = 0) -> NextDayForeca
         predicted_next_close=round(pred, 4),
         predicted_move_abs=round(move_abs, 4),
         predicted_move_pct=round(move_pct, 4),
-        bias=bias,
+        price_model_bias=price_model_bias,
+        sentiment_adjusted_bias=sentiment_adjusted_bias,
+        sentiment_adjusted_move_pct=round(sentiment_adjusted_move_pct, 4),
+        sentiment_adjusted_next_close=round(float(sentiment_adjusted_next_close), 4),
+        news_sentiment_score=news_score,
+        news_sentiment_label=news_label,
+        news_headlines_used=headlines_used,
+        news_sources_used=sources_used,
+        news_sample_headlines=sample_headlines,
+        news_items=news_items,
         prediction_interval_low=round(lo, 4),
         prediction_interval_high=round(hi, 4),
         confidence_score=confidence,

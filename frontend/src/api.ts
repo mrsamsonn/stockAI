@@ -27,7 +27,16 @@ export type NextDayForecastResponse = {
   predicted_next_close: number;
   predicted_move_abs: number;
   predicted_move_pct: number;
-  bias: "bullish" | "bearish" | "neutral";
+  price_model_bias: "bullish" | "bearish" | "neutral";
+  sentiment_adjusted_bias: "bullish" | "bearish" | "neutral";
+  sentiment_adjusted_move_pct: number;
+  sentiment_adjusted_next_close: number;
+  news_sentiment_score: number;
+  news_sentiment_label: "bullish" | "bearish" | "neutral";
+  news_headlines_used: number;
+  news_sources_used: number;
+  news_sample_headlines: string[];
+  news_items: NewsSentimentItem[];
   prediction_interval_low: number;
   prediction_interval_high: number;
   confidence_score: number;
@@ -43,6 +52,12 @@ export type NextDayForecastResponse = {
   reasonings: string[];
   methodology: string;
   history_last_30: HistoricalPredictionPoint[];
+};
+
+export type NewsSentimentItem = {
+  headline: string;
+  source: string;
+  sentiment_score: number;
 };
 
 export type QuickBiasResponse = {

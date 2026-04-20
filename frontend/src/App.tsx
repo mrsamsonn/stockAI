@@ -241,8 +241,19 @@ export default function App() {
             <K label="As Of Close" value={`${data.currency} ${data.as_of_close.toFixed(2)}`} />
             <K label="Prediction (Next Close)" value={`${data.currency} ${data.predicted_next_close.toFixed(2)}`} />
             <K label="Predicted Move" value={`${data.predicted_move_abs >= 0 ? "+" : ""}${data.predicted_move_abs.toFixed(2)} (${data.predicted_move_pct >= 0 ? "+" : ""}${data.predicted_move_pct.toFixed(2)}%)`} />
-            <K label="Bias" value={data.bias} valueColor={biasColor(data.bias)} />
+            <K label="Price-model bias" value={data.price_model_bias} valueColor={biasColor(data.price_model_bias)} />
+            <K
+              label="Sentiment-adjusted bias"
+              value={`${data.sentiment_adjusted_bias} (${data.sentiment_adjusted_move_pct >= 0 ? "+" : ""}${data.sentiment_adjusted_move_pct.toFixed(2)}%)`}
+              valueColor={biasColor(data.sentiment_adjusted_bias)}
+            />
             <K label="Confidence (estimated)" value={`${data.confidence_score.toFixed(1)}% (${data.confidence_level})`} />
+            <K
+              label="News sentiment"
+              value={`${data.news_sentiment_label} (${data.news_sentiment_score >= 0 ? "+" : ""}${data.news_sentiment_score.toFixed(3)})`}
+              valueColor={biasColor(data.news_sentiment_label)}
+            />
+            <K label="News coverage used" value={`${data.news_headlines_used} headlines / ${data.news_sources_used} sources`} />
             <K label="Directional Hit Rate" value={`${data.directional_hit_rate_pct.toFixed(1)}%`} />
             <K label="MAE / RMSE / MAPE" value={`${data.mae.toFixed(2)} / ${data.rmse.toFixed(2)} / ${data.mape_pct.toFixed(2)}%`} />
             <K label="Model Agreement (std)" value={data.model_agreement_std.toFixed(4)} />
@@ -258,20 +269,19 @@ export default function App() {
                 <li key={i}>{r}</li>
               ))}
             </ul>
+            {data.news_sample_headlines.length > 0 && (
+              <>
+                <div style={{ fontWeight: 700, marginTop: "0.7rem", marginBottom: "0.3rem" }}>Sample headlines used for sentiment</div>
+                <ul style={{ margin: 0, paddingLeft: "1.1rem", lineHeight: 1.45, color: "var(--muted)", fontSize: "0.88rem" }}>
+                  {data.news_sample_headlines.slice(0, 5).map((h, i) => (
+                    <li key={i}>{h}</li>
+                  ))}
+                </ul>
+              </>
+            )}
           </div>
 
-          <div className="card" style={{ padding: "0.95rem 1rem", marginBottom: "1rem" }}>
-            <div style={{ fontWeight: 700, marginBottom: "0.4rem" }}>Model Components</div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(240px,1fr))", gap: "0.45rem 0.8rem" }}>
-              {data.model_components.map((m) => (
-                <div key={m.model} style={{ fontSize: "0.9rem" }}>
-                  <span className="mono">{m.model}</span>: {m.predicted_close.toFixed(4)} ({(m.weight * 100).toFixed(0)}% weight)
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="card" style={{ padding: "1rem" }}>
+          <div className="card" style={{ padding: "1rem", marginBottom: "1rem" }}>
             <div style={{ fontWeight: 700, marginBottom: "0.5rem" }}>Past 30 Sessions — Prediction vs Actual (Confidence Evidence)</div>
             <div
               style={{
@@ -332,6 +342,50 @@ export default function App() {
             </div>
             <div style={{ marginTop: "0.5rem", fontSize: "0.78rem", color: "var(--muted)" }}>
               ● Green = directional win (predicted bias matches actual bias), ● red = miss, ● gray = ungraded.
+            </div>
+          </div>
+
+          {data.news_items.length > 0 && (
+            <div className="card" style={{ padding: "0.95rem 1rem", marginBottom: "1rem" }}>
+              <div style={{ fontWeight: 700, marginBottom: "0.45rem" }}>Headlines and sources used for sentiment</div>
+              <div style={{ fontSize: "0.8rem", color: "var(--muted)", marginBottom: "0.55rem" }}>
+                Sorted in fetch order from free RSS sources. Sentiment score is VADER compound (-1 to +1).
+              </div>
+              <div style={{ display: "grid", gap: "0.45rem" }}>
+                {data.news_items.map((n, i) => (
+                  <div
+                    key={`${n.source}-${i}`}
+                    style={{
+                      border: "1px solid var(--border)",
+                      borderRadius: 8,
+                      padding: "0.55rem 0.65rem",
+                      background:
+                        n.sentiment_score > 0
+                          ? "rgba(34,197,94,0.07)"
+                          : n.sentiment_score < 0
+                            ? "rgba(239,68,68,0.07)"
+                            : "rgba(142,160,191,0.06)",
+                    }}
+                  >
+                    <div style={{ fontSize: "0.89rem", lineHeight: 1.35 }}>{n.headline}</div>
+                    <div style={{ marginTop: "0.2rem", fontSize: "0.76rem", color: "var(--muted)" }}>
+                      Source: <span className="mono">{n.source}</span> · Score:{" "}
+                      <span className="mono">{n.sentiment_score >= 0 ? "+" : ""}{n.sentiment_score.toFixed(3)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="card" style={{ padding: "0.95rem 1rem", marginBottom: "1rem" }}>
+            <div style={{ fontWeight: 700, marginBottom: "0.4rem" }}>Model Components</div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(240px,1fr))", gap: "0.45rem 0.8rem" }}>
+              {data.model_components.map((m) => (
+                <div key={m.model} style={{ fontSize: "0.9rem" }}>
+                  <span className="mono">{m.model}</span>: {m.predicted_close.toFixed(4)} ({(m.weight * 100).toFixed(0)}% weight)
+                </div>
+              ))}
             </div>
           </div>
 
