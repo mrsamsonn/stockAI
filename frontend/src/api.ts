@@ -66,9 +66,16 @@ export type QuickBiasResponse = {
   currency: string;
   as_of_session_date: string;
   as_of_close: number;
+  /** Overall next close (price ensemble + bounded news nudge), same idea as full forecast. */
   predicted_next_close: number;
   predicted_move_pct: number;
+  /** Overall bias from expected move incl. news. */
   bias: "bullish" | "bearish" | "neutral";
+  price_model_predicted_close: number;
+  price_model_move_pct: number;
+  price_model_bias: "bullish" | "bearish" | "neutral";
+  news_sentiment_score: number;
+  history_days_used: number;
   confidence_score: number;
 };
 
@@ -90,7 +97,7 @@ export async function fetchNextDayForecast(symbol: string, maxSessions: number):
   return res.json();
 }
 
-export async function fetchQuickBias(symbol: string, maxSessions = 252): Promise<QuickBiasResponse> {
+export async function fetchQuickBias(symbol: string, maxSessions = 0): Promise<QuickBiasResponse> {
   const s = encodeURIComponent(symbol.trim().toUpperCase());
   const q = new URLSearchParams({ max_sessions: String(maxSessions) });
   const res = await fetch(`/api/quick-bias/${s}?${q.toString()}`);

@@ -102,9 +102,12 @@ BACKEND_PORT=8000 npm run dev
 
 ### Quick bias (sidebar)
 
-`GET /api/quick-bias/{symbol}?max_sessions=252`
+`GET /api/quick-bias/{symbol}?max_sessions=0`
 
-Lightweight endpoint used by watchlist cards.
+- Default `max_sessions=0` matches the full forecast (auto history, capped internally).
+- Response headline `bias` / `predicted_move_pct` / `predicted_next_close` are **overall** (price ensemble + the same bounded RSS/VADER news nudge). `price_model_*` fields are the model-only side.
+
+Used by watchlist cards (each refresh fetches news for that ticker). The sidebar shows overall **Bullish** / **Bearish** / **Neutral** with color, plus **Confidence %** from the same quick-bias payload. Within each sector, tickers sort by **highest confidence first** after a refresh.
 
 ---
 
@@ -113,9 +116,8 @@ Lightweight endpoint used by watchlist cards.
 1. Enter a ticker (or click one from the left watchlist).
 2. Click **Forecast Next Day**.
 3. Read key cards:
-   - `Prediction (Next Close)`
-   - `Predicted Move`
-   - `Bias`
+   - **Overall** next close / move / bias (models + small news adjustment)
+   - **Price-only** next close / move / bias (ensemble without news)
    - `Confidence (estimated)`
 4. Review:
    - **Why this prediction?**

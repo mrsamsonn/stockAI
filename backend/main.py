@@ -95,6 +95,8 @@ class NextDayForecastResponse(BaseModel):
 
 
 class QuickBiasResponse(BaseModel):
+    """Quick watchlist payload: headline fields match the full forecast (overall = models + news nudge)."""
+
     symbol: str
     name: str
     currency: str
@@ -103,6 +105,11 @@ class QuickBiasResponse(BaseModel):
     predicted_next_close: float
     predicted_move_pct: float
     bias: str
+    price_model_predicted_close: float
+    price_model_move_pct: float
+    price_model_bias: str
+    news_sentiment_score: float
+    history_days_used: int
     confidence_score: float
 
 
@@ -487,17 +494,19 @@ def build_next_day_forecast(symbol: str, max_sessions: int = 0) -> NextDayForeca
     reasonings = [
         f"As-of close ({as_of_date}) is {as_of_close:.4f} {info.get('currency', 'USD')}; model forecast for next session close is {pred:.4f}.",
         f"Price-model move is {move_abs:+.4f} ({move_pct:+.2f}%) vs latest close => {price_model_bias} bias.",
-        f"News sentiment score is {news_score:+.3f} ({news_label}) from {headlines_used} headlines / {sources_used} sources; "
-        f"sentiment-adjusted move is {sentiment_adjusted_move_pct:+.2f}% => {sentiment_adjusted_bias} bias.",
+        f"News sentiment score is {news_score:+.3f} ({news_label}) from {headlines_used} headlines / {sources_used} sources.",
+        f"News nudge on the price-model move is {sentiment_impact_pct:+.2f} percentage points (mean score × 0.65, clipped to ±0.50 pp); "
+        f"price move ({move_pct:+.2f}%) is primary. Overall move {sentiment_adjusted_move_pct:+.2f}% => {sentiment_adjusted_bias} bias.",
         f"Validation (last {len(hist_points)} sessions): direction hit rate {hit_rate:.1f}%, MAE {mae:.4f}, RMSE {rmse:.4f}, MAPE {mape:.2f}%.",
         f"Model agreement standard deviation is {agreement_std:.4f}; tighter agreement means more stability.",
         f"95% interval estimate is [{lo:.4f}, {hi:.4f}] with historical interval hit rate {interval_hit_rate:.1f}%.",
     ]
 
     methodology = (
-        "Forecast blends ARIMA, exponential smoothing, and gradient boosting with a linear anchor, "
-        "then applies a bounded adjustment from free-news sentiment (RSS headlines scored by VADER). "
-        "All models are trained only on historical daily closes up to the latest completed session. "
+        "Forecast blends ARIMA, exponential smoothing, and gradient boosting with a linear anchor. "
+        "Free-news sentiment (RSS + VADER) adds at most ±0.50 percentage points to the model’s expected move "
+        "(mean compound score × 0.65, then clipped), so price models carry almost all of the magnitude. "
+        "All models use historical daily closes through the latest completed session. "
         "Confidence uses walk-forward performance, model agreement, and interval calibration."
     )
 
@@ -539,17 +548,36 @@ def build_next_day_forecast(symbol: str, max_sessions: int = 0) -> NextDayForeca
     )
 
 
-def build_quick_bias(symbol: str, max_sessions: int = 252) -> QuickBiasResponse:
+def build_quick_bias(symbol: str, max_sessions: int = 0) -> QuickBiasResponse:
+    """Match default next-day forecast: auto history window (0 => up to 1500) and bounded news nudge on expected move."""
     s = _safe_symbol(symbol)
     df, info = _fetch_daily(s)
-    use_n = min(len(df), max(80, max_sessions))
+    if len(df) < 80:
+        raise HTTPException(status_code=400, detail="Not enough daily history for a reliable forecast")
+    if max_sessions != 0 and (max_sessions < 40 or max_sessions > 1500):
+        raise HTTPException(status_code=400, detail="max_sessions must be 0 (auto) or between 40 and 1500")
+    if max_sessions == 0:
+        use_n = min(len(df), 1500)
+    else:
+        use_n = min(max_sessions, len(df))
+
     train = df.tail(use_n)
     closes = train["Close"].astype(float).values
     pred, components, _, _, _ = _build_forecast_from_closes(closes)
     as_of_date = pd.Timestamp(train.index[-1]).date().isoformat()
     as_of_close = float(closes[-1])
     move_pct = (pred - as_of_close) / max(abs(as_of_close), 1e-9) * 100.0
-    bias = "bullish" if pred > as_of_close else "bearish" if pred < as_of_close else "neutral"
+    price_model_bias = "bullish" if pred > as_of_close else "bearish" if pred < as_of_close else "neutral"
+
+    company_name = str(info.get("shortName") or info.get("longName") or s)
+    news_score, _, _, _, _, _ = _fetch_news_sentiment(s, company_name)
+    sentiment_impact_pct = float(np.clip(news_score * 0.65, -0.5, 0.5))
+    overall_move_pct = float(move_pct + sentiment_impact_pct)
+    overall_close = as_of_close * (1.0 + overall_move_pct / 100.0)
+    bias = (
+        "bullish" if overall_move_pct > 0 else "bearish" if overall_move_pct < 0 else "neutral"
+    )
+
     agreement_std = float(np.std([c.predicted_close for c in components])) if len(components) > 1 else 0.0
     score_agree = max(0.0, 100.0 - min(100.0, (agreement_std / max(abs(as_of_close), 1e-9)) * 1500.0))
     confidence = round(0.5 * score_agree + 50.0, 2)
@@ -559,9 +587,14 @@ def build_quick_bias(symbol: str, max_sessions: int = 252) -> QuickBiasResponse:
         currency=str(info.get("currency") or "USD"),
         as_of_session_date=as_of_date,
         as_of_close=round(as_of_close, 4),
-        predicted_next_close=round(pred, 4),
-        predicted_move_pct=round(move_pct, 4),
+        predicted_next_close=round(float(overall_close), 4),
+        predicted_move_pct=round(overall_move_pct, 4),
         bias=bias,
+        price_model_predicted_close=round(pred, 4),
+        price_model_move_pct=round(move_pct, 4),
+        price_model_bias=price_model_bias,
+        news_sentiment_score=news_score,
+        history_days_used=int(use_n),
         confidence_score=confidence,
     )
 
@@ -582,7 +615,7 @@ def next_day_forecast(symbol: str, max_sessions: int = 0):
 
 
 @app.get("/api/quick-bias/{symbol}", response_model=QuickBiasResponse)
-def quick_bias(symbol: str, max_sessions: int = 252):
+def quick_bias(symbol: str, max_sessions: int = 0):
     try:
         return build_quick_bias(symbol, max_sessions=max_sessions)
     except HTTPException:

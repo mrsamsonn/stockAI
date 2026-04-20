@@ -17,6 +17,18 @@ function biasColor(bias: string): string {
   return "var(--muted)";
 }
 
+const WATCH_BY_SECTOR: Record<string, string[]> = {
+  "Index Funds / ETFs": ["SPY", "VOO", "IVV", "QQQ", "VTI", "DIA", "IWM"],
+  Technology: ["AAPL", "MSFT", "NVDA", "GOOGL", "META", "AMD", "TSM"],
+  "AI / Emerging Tech": ["SOUN", "PLTR", "SMCI"],
+  Finance: ["JPM", "BAC", "WFC", "GS", "MS", "V", "MA"],
+  Healthcare: ["LLY", "JNJ", "PFE", "MRK", "ABBV", "UNH", "NVO"],
+  Consumer: ["AMZN", "TSLA", "WMT", "COST", "HD", "MCD", "NKE"],
+  Energy: ["XOM", "CVX", "SHEL", "BP", "SLB", "COP"],
+  Industrials: ["CAT", "GE", "BA", "UNP", "DE", "HON"],
+  REITs: ["O", "PLD", "SPG", "AMT", "EQIX", "CCI", "MAIN"],
+};
+
 export default function App() {
   const [symbolInput, setSymbolInput] = useState("AAPL");
   const [maxSessions, setMaxSessions] = useState(0);
@@ -27,17 +39,23 @@ export default function App() {
   const [quickMap, setQuickMap] = useState<Record<string, QuickBiasResponse | { error: true }>>({});
   const [watchLoading, setWatchLoading] = useState(false);
 
-  const watchBySector: Record<string, string[]> = {
-    "Index Funds / ETFs": ["SPY", "VOO", "IVV", "QQQ", "VTI", "DIA", "IWM"],
-    Technology: ["AAPL", "MSFT", "NVDA", "GOOGL", "META", "AMD", "TSM"],
-    "AI / Emerging Tech": ["SOUN", "PLTR", "SMCI"],
-    Finance: ["JPM", "BAC", "WFC", "GS", "MS", "V", "MA"],
-    Healthcare: ["LLY", "JNJ", "PFE", "MRK", "ABBV", "UNH", "NVO"],
-    Consumer: ["AMZN", "TSLA", "WMT", "COST", "HD", "MCD", "NKE"],
-    Energy: ["XOM", "CVX", "SHEL", "BP", "SLB", "COP"],
-    Industrials: ["CAT", "GE", "BA", "UNP", "DE", "HON"],
-    REITs: ["O", "PLD", "SPG", "AMT", "EQIX", "CCI", "MAIN"],
-  };
+  const watchBySectorSorted = useMemo(() => {
+    const conf = (sym: string): number => {
+      const q = quickMap[sym];
+      if (!q || "error" in q) return -1;
+      return q.confidence_score;
+    };
+    const next: Record<string, string[]> = {};
+    for (const [sector, stocks] of Object.entries(WATCH_BY_SECTOR)) {
+      next[sector] = [...stocks].sort((a, b) => {
+        const ca = conf(a);
+        const cb = conf(b);
+        if (cb !== ca) return cb - ca;
+        return a.localeCompare(b);
+      });
+    }
+    return next;
+  }, [quickMap]);
 
   const runForecast = async (sym: string) => {
     setLoading(true);
@@ -55,11 +73,11 @@ export default function App() {
 
   const loadWatchlist = async () => {
     setWatchLoading(true);
-    const symbols = Object.values(watchBySector).flat();
+    const symbols = Object.values(watchBySectorSorted).flat();
     const pairs = await Promise.all(
       symbols.map(async (s) => {
         try {
-          const q = await fetchQuickBias(s, 252);
+          const q = await fetchQuickBias(s, 0);
           return [s, q] as const;
         } catch {
           return [s, { error: true } as const] as const;
@@ -137,7 +155,7 @@ export default function App() {
               </button>
             </div>
             <div style={{ display: "grid", gap: "0.55rem" }}>
-              {Object.entries(watchBySector).map(([sector, stocks]) => (
+              {Object.entries(watchBySectorSorted).map(([sector, stocks]) => (
                 <details key={sector} open>
                   <summary style={{ cursor: "pointer", fontWeight: 600, color: "var(--muted)", marginBottom: "0.35rem" }}>{sector}</summary>
                   <div style={{ display: "grid", gap: "0.28rem" }}>
@@ -145,11 +163,12 @@ export default function App() {
                       const q = quickMap[s];
                       let bg = "rgba(142,160,191,0.08)";
                       let border = "rgba(142,160,191,0.35)";
-                      let sub = "click to load";
+                      let biasLabel = "";
+                      let confLabel: string | null = null;
                       if (q && "error" in q) {
                         bg = "rgba(239,68,68,0.08)";
                         border = "rgba(239,68,68,0.4)";
-                        sub = "error";
+                        biasLabel = "error";
                       } else if (q) {
                         if (q.bias === "bullish") {
                           bg = "rgba(34,197,94,0.14)";
@@ -158,7 +177,10 @@ export default function App() {
                           bg = "rgba(239,68,68,0.14)";
                           border = "rgba(239,68,68,0.45)";
                         }
-                        sub = `${q.bias} ${q.predicted_move_pct >= 0 ? "+" : ""}${q.predicted_move_pct.toFixed(2)}%`;
+                        biasLabel = q.bias === "bullish" ? "Bullish" : q.bias === "bearish" ? "Bearish" : "Neutral";
+                        confLabel = `Confidence ${q.confidence_score.toFixed(1)}%`;
+                      } else {
+                        biasLabel = "click to load";
                       }
                       return (
                         <button
@@ -179,7 +201,10 @@ export default function App() {
                           }}
                         >
                           <div className="mono" style={{ fontWeight: 700 }}>{s}</div>
-                          <div style={{ fontSize: "0.72rem", color: "var(--muted)" }}>{sub}</div>
+                          <div style={{ fontSize: "0.72rem", color: "var(--muted)", lineHeight: 1.35 }}>
+                            <div>{biasLabel}</div>
+                            {confLabel !== null && <div className="mono">{confLabel}</div>}
+                          </div>
                         </button>
                       );
                     })}
@@ -193,7 +218,10 @@ export default function App() {
       <main>
       <h1 style={{ margin: "0 0 0.35rem", fontSize: "1.8rem" }}>StockAI — Next-Day Forecast</h1>
       <p style={{ margin: "0 0 1.2rem", color: "var(--muted)", maxWidth: 900 }}>
-        Predicts next session close from historical daily data only (free Yahoo via <span className="mono">yfinance</span>). Includes
+        Predicts next session close from historical daily data (free Yahoo via <span className="mono">yfinance</span>). The{" "}
+        <strong style={{ color: "var(--text)" }}>price ensemble</strong> sets the full expected move; headlines add a{" "}
+        <strong style={{ color: "var(--text)" }}>small nudge</strong> (mean VADER score × 0.65, then clipped to at most ±0.50 percentage points on that move), so{" "}
+        <strong style={{ color: "var(--text)" }}>price dominates magnitude</strong> and news mainly tilts borderline calls. Price-only vs overall figures are both shown below. Includes
         confidence, model breakdown, and 30-day walk-forward validation.
       </p>
 
@@ -239,14 +267,29 @@ export default function App() {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))", gap: "0.75rem", marginBottom: "1rem" }}>
             <K label="As Of Session" value={data.as_of_session_date} />
             <K label="As Of Close" value={`${data.currency} ${data.as_of_close.toFixed(2)}`} />
-            <K label="Prediction (Next Close)" value={`${data.currency} ${data.predicted_next_close.toFixed(2)}`} />
-            <K label="Predicted Move" value={`${data.predicted_move_abs >= 0 ? "+" : ""}${data.predicted_move_abs.toFixed(2)} (${data.predicted_move_pct >= 0 ? "+" : ""}${data.predicted_move_pct.toFixed(2)}%)`} />
-            <K label="Price-model bias" value={data.price_model_bias} valueColor={biasColor(data.price_model_bias)} />
             <K
-              label="Sentiment-adjusted bias"
+              label="Overall next close (models + news)"
+              value={`${data.currency} ${data.sentiment_adjusted_next_close.toFixed(2)}`}
+            />
+            <K
+              label="Overall expected move"
+              value={`${data.sentiment_adjusted_move_pct >= 0 ? "+" : ""}${data.sentiment_adjusted_move_pct.toFixed(2)}% vs last close`}
+            />
+            <K
+              label="Overall bias"
               value={`${data.sentiment_adjusted_bias} (${data.sentiment_adjusted_move_pct >= 0 ? "+" : ""}${data.sentiment_adjusted_move_pct.toFixed(2)}%)`}
               valueColor={biasColor(data.sentiment_adjusted_bias)}
             />
+            <K
+              label="News nudge (on move %)"
+              value={`${(data.sentiment_adjusted_move_pct - data.predicted_move_pct >= 0 ? "+" : "")}${(data.sentiment_adjusted_move_pct - data.predicted_move_pct).toFixed(2)} pp · cap ±0.50 pp`}
+            />
+            <K label="Price-only next close (ensemble)" value={`${data.currency} ${data.predicted_next_close.toFixed(2)}`} />
+            <K
+              label="Price-only move"
+              value={`${data.predicted_move_abs >= 0 ? "+" : ""}${data.predicted_move_abs.toFixed(2)} (${data.predicted_move_pct >= 0 ? "+" : ""}${data.predicted_move_pct.toFixed(2)}%)`}
+            />
+            <K label="Price-model bias" value={data.price_model_bias} valueColor={biasColor(data.price_model_bias)} />
             <K label="Confidence (estimated)" value={`${data.confidence_score.toFixed(1)}% (${data.confidence_level})`} />
             <K
               label="News sentiment"
