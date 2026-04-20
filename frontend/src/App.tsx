@@ -28,12 +28,15 @@ export default function App() {
   const [watchLoading, setWatchLoading] = useState(false);
 
   const watchBySector: Record<string, string[]> = {
+    "Index Funds / ETFs": ["SPY", "VOO", "IVV", "QQQ", "VTI", "DIA", "IWM"],
     Technology: ["AAPL", "MSFT", "NVDA", "GOOGL", "META", "AMD", "TSM"],
+    "AI / Emerging Tech": ["SOUN", "PLTR", "SMCI"],
     Finance: ["JPM", "BAC", "WFC", "GS", "MS", "V", "MA"],
     Healthcare: ["LLY", "JNJ", "PFE", "MRK", "ABBV", "UNH", "NVO"],
     Consumer: ["AMZN", "TSLA", "WMT", "COST", "HD", "MCD", "NKE"],
     Energy: ["XOM", "CVX", "SHEL", "BP", "SLB", "COP"],
     Industrials: ["CAT", "GE", "BA", "UNP", "DE", "HON"],
+    REITs: ["O", "PLD", "SPG", "AMT", "EQIX", "CCI", "MAIN"],
   };
 
   const runForecast = async (sym: string) => {
