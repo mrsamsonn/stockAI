@@ -114,6 +114,7 @@ class QuickBiasResponse(BaseModel):
     as_of_close: float
     predicted_next_close: float
     predicted_move_pct: float
+    actual_last_move_pct: float
     bias: str
     price_model_predicted_close: float
     price_model_move_pct: float
@@ -656,6 +657,8 @@ def build_quick_bias(symbol: str, max_sessions: int = 0) -> QuickBiasResponse:
     as_of_date = pd.Timestamp(train.index[-1]).date().isoformat()
     as_of_close = float(closes[-1])
     move_pct = (pred - as_of_close) / max(abs(as_of_close), 1e-9) * 100.0
+    prior_close = float(closes[-2]) if len(closes) > 1 else as_of_close
+    actual_last_move_pct = (as_of_close - prior_close) / max(abs(prior_close), 1e-9) * 100.0
     price_model_bias = "bullish" if pred > as_of_close else "bearish" if pred < as_of_close else "neutral"
 
     company_name = str(info.get("shortName") or info.get("longName") or s)
@@ -679,6 +682,7 @@ def build_quick_bias(symbol: str, max_sessions: int = 0) -> QuickBiasResponse:
         as_of_close=round(as_of_close, 4),
         predicted_next_close=round(float(overall_close), 4),
         predicted_move_pct=round(overall_move_pct, 4),
+        actual_last_move_pct=round(actual_last_move_pct, 4),
         bias=bias,
         price_model_predicted_close=round(pred, 4),
         price_model_move_pct=round(move_pct, 4),

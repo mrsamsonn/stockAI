@@ -108,7 +108,7 @@ BACKEND_PORT=8000 npm run dev
 - Default `max_sessions=0` matches the full forecast (auto history, capped internally).
 - Response headline `bias` / `predicted_move_pct` / `predicted_next_close` are **overall** (price ensemble + the same bounded RSS/VADER news nudge). `price_model_*` fields are the model-only side.
 
-Used by watchlist cards (each refresh fetches news for that ticker). The sidebar shows overall **Bullish** / **Bearish** / **Neutral** with color, **expected move** (e.g. “expected up 1.2%” / “expected down 0.4%”, vs prior session close), and **Confidence %** from the same quick-bias payload. Within each sector, tickers sort by **highest confidence first** after a refresh.
+Used by watchlist cards (each refresh fetches news for that ticker). The sidebar shows overall **Bullish** / **Bearish** / **Neutral** with color, **expected move** for next session, **actual last-session move** (side by side), and **Confidence %** from the same quick-bias payload. Within each sector, tickers sort by **highest confidence first** after a refresh. A **Custom watchlist** block supports adding symbols and reordering them with up/down controls.
 
 ---
 
@@ -126,6 +126,9 @@ Used by watchlist cards (each refresh fetches news for that ticker). The sidebar
    - **Past 30 Sessions chart**
 5. In the sidebar:
    - click **Refresh** to update watchlist quick forecasts
+   - use **Custom watchlist** to add your own tickers
+   - use **↑ / ↓** in Custom watchlist to reorder
+   - use **✕** to remove a custom ticker
    - card color:
      - greenish = bullish quick bias
      - reddish = bearish quick bias

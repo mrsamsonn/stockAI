@@ -79,6 +79,8 @@ export type QuickBiasResponse = {
   /** Overall next close (price ensemble + bounded news nudge), same idea as full forecast. */
   predicted_next_close: number;
   predicted_move_pct: number;
+  /** Latest completed session move vs prior close. */
+  actual_last_move_pct: number;
   /** Overall bias from expected move incl. news. */
   bias: "bullish" | "bearish" | "neutral";
   price_model_predicted_close: number;

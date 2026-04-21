@@ -1,4 +1,4 @@
-import { type FormEvent, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
 import {
   CartesianGrid,
   Legend,
@@ -29,6 +29,12 @@ const WATCH_BY_SECTOR: Record<string, string[]> = {
   REITs: ["O", "PLD", "SPG", "AMT", "EQIX", "CCI", "MAIN"],
 };
 
+const CUSTOM_WATCHLIST_KEY = "stockai.customWatchlist.v1";
+
+function normalizeSymbol(raw: string): string {
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9.-]/g, "");
+}
+
 export default function App() {
   const [symbolInput, setSymbolInput] = useState("AAPL");
   const [maxSessions, setMaxSessions] = useState(0);
@@ -38,6 +44,25 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [quickMap, setQuickMap] = useState<Record<string, QuickBiasResponse | { error: true }>>({});
   const [watchLoading, setWatchLoading] = useState(false);
+  const [customInput, setCustomInput] = useState("");
+  const [customWatchlist, setCustomWatchlist] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(CUSTOM_WATCHLIST_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      const cleaned = parsed
+        .map((x) => (typeof x === "string" ? normalizeSymbol(x) : ""))
+        .filter((x) => !!x);
+      return Array.from(new Set(cleaned));
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    localStorage.setItem(CUSTOM_WATCHLIST_KEY, JSON.stringify(customWatchlist));
+  }, [customWatchlist]);
 
   const watchBySectorSorted = useMemo(() => {
     const conf = (sym: string): number => {
@@ -71,9 +96,18 @@ export default function App() {
     }
   };
 
+  const fetchQuickForSymbol = async (sym: string) => {
+    try {
+      const q = await fetchQuickBias(sym, 0);
+      setQuickMap((prev) => ({ ...prev, [sym]: q }));
+    } catch {
+      setQuickMap((prev) => ({ ...prev, [sym]: { error: true } }));
+    }
+  };
+
   const loadWatchlist = async () => {
     setWatchLoading(true);
-    const symbols = Object.values(watchBySectorSorted).flat();
+    const symbols = Array.from(new Set([...Object.values(watchBySectorSorted).flat(), ...customWatchlist]));
     const pairs = await Promise.all(
       symbols.map(async (s) => {
         try {
@@ -88,6 +122,36 @@ export default function App() {
     for (const [s, v] of pairs) out[s] = v;
     setQuickMap(out);
     setWatchLoading(false);
+  };
+
+  const addCustomSymbol = async () => {
+    const sym = normalizeSymbol(customInput);
+    if (!sym) return;
+    setCustomInput("");
+    let added = false;
+    setCustomWatchlist((prev) => {
+      if (prev.includes(sym)) return prev;
+      added = true;
+      return [...prev, sym];
+    });
+    if (added) {
+      await fetchQuickForSymbol(sym);
+    }
+  };
+
+  const removeCustomSymbol = (sym: string) => {
+    setCustomWatchlist((prev) => prev.filter((s) => s !== sym));
+  };
+
+  const moveCustomSymbol = (idx: number, dir: -1 | 1) => {
+    setCustomWatchlist((prev) => {
+      const nextIdx = idx + dir;
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const out = [...prev];
+      const [item] = out.splice(idx, 1);
+      out.splice(nextIdx, 0, item);
+      return out;
+    });
   };
 
   const onSubmit = (e: FormEvent) => {
@@ -155,6 +219,129 @@ export default function App() {
               </button>
             </div>
             <div style={{ display: "grid", gap: "0.55rem" }}>
+              <details open>
+                <summary style={{ cursor: "pointer", fontWeight: 700, marginBottom: "0.35rem" }}>Custom watchlist</summary>
+                <div style={{ display: "grid", gap: "0.38rem", marginBottom: "0.45rem" }}>
+                  <div style={{ display: "flex", gap: "0.3rem" }}>
+                    <input
+                      value={customInput}
+                      onChange={(e) => setCustomInput(e.target.value)}
+                      placeholder="Add ticker (e.g. TSLA)"
+                      className="mono"
+                      style={{
+                        flex: 1,
+                        background: "#0f1728",
+                        color: "var(--text)",
+                        border: "1px solid var(--border)",
+                        borderRadius: 8,
+                        padding: "0.36rem 0.5rem",
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void addCustomSymbol()}
+                      style={{
+                        border: "1px solid var(--border)",
+                        background: "transparent",
+                        color: "var(--text)",
+                        borderRadius: 8,
+                        padding: "0.3rem 0.45rem",
+                        cursor: "pointer",
+                      }}
+                    >
+                      Add
+                    </button>
+                  </div>
+                  {customWatchlist.length === 0 && (
+                    <div style={{ fontSize: "0.72rem", color: "var(--muted)" }}>No custom symbols yet.</div>
+                  )}
+                  {customWatchlist.map((s, idx) => {
+                    const q = quickMap[s];
+                    let bg = "rgba(142,160,191,0.08)";
+                    let border = "rgba(142,160,191,0.35)";
+                    let biasLabel = "";
+                    let expectedMoveLabel: string | null = null;
+                    let actualMoveLabel: string | null = null;
+                    let confLabel: string | null = null;
+                    if (q && "error" in q) {
+                      bg = "rgba(239,68,68,0.08)";
+                      border = "rgba(239,68,68,0.4)";
+                      biasLabel = "error";
+                    } else if (q) {
+                      if (q.bias === "bullish") {
+                        bg = "rgba(34,197,94,0.14)";
+                        border = "rgba(34,197,94,0.45)";
+                      } else if (q.bias === "bearish") {
+                        bg = "rgba(239,68,68,0.14)";
+                        border = "rgba(239,68,68,0.45)";
+                      }
+                      biasLabel = q.bias === "bullish" ? "Bullish" : q.bias === "bearish" ? "Bearish" : "Neutral";
+                      const p = q.predicted_move_pct;
+                      expectedMoveLabel =
+                        q.bias === "bullish"
+                          ? `expected up +${Math.abs(p).toFixed(2)}%`
+                          : q.bias === "bearish"
+                            ? `expected down -${Math.abs(p).toFixed(2)}%`
+                            : `expected ${p >= 0 ? "+" : ""}${p.toFixed(2)}%`;
+                      const a = q.actual_last_move_pct;
+                      actualMoveLabel = `actual ${a >= 0 ? "+" : ""}${a.toFixed(2)}%`;
+                      confLabel = `Confidence ${q.confidence_score.toFixed(1)}%`;
+                    } else {
+                      biasLabel = "click refresh";
+                    }
+                    return (
+                      <div
+                        key={s}
+                        style={{
+                          borderRadius: 8,
+                          border: `1px solid ${border}`,
+                          background: bg,
+                          color: "var(--text)",
+                          padding: "0.42rem 0.5rem",
+                          display: "grid",
+                          gap: "0.3rem",
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: "0.3rem", alignItems: "center" }}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSymbolInput(s);
+                              void runForecast(s);
+                            }}
+                            className="mono"
+                            style={{
+                              fontWeight: 700,
+                              border: "none",
+                              background: "transparent",
+                              color: "var(--text)",
+                              padding: 0,
+                              cursor: "pointer",
+                            }}
+                          >
+                            {s}
+                          </button>
+                          <div style={{ display: "flex", gap: "0.2rem" }}>
+                            <button type="button" onClick={() => moveCustomSymbol(idx, -1)} disabled={idx === 0} style={{ borderRadius: 6, border: "1px solid var(--border)", background: "transparent", color: "var(--text)", cursor: "pointer" }}>↑</button>
+                            <button type="button" onClick={() => moveCustomSymbol(idx, 1)} disabled={idx === customWatchlist.length - 1} style={{ borderRadius: 6, border: "1px solid var(--border)", background: "transparent", color: "var(--text)", cursor: "pointer" }}>↓</button>
+                            <button type="button" onClick={() => removeCustomSymbol(s)} style={{ borderRadius: 6, border: "1px solid var(--border)", background: "transparent", color: "var(--text)", cursor: "pointer" }}>✕</button>
+                          </div>
+                        </div>
+                        <div style={{ fontSize: "0.72rem", color: "var(--muted)", lineHeight: 1.35 }}>
+                          <div>{biasLabel}</div>
+                          {expectedMoveLabel !== null && actualMoveLabel !== null && (
+                            <div className="mono" style={{ display: "flex", justifyContent: "space-between", gap: "0.45rem" }}>
+                              <span>{expectedMoveLabel}</span>
+                              <span>{actualMoveLabel}</span>
+                            </div>
+                          )}
+                          {confLabel !== null && <div className="mono">{confLabel}</div>}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </details>
               {Object.entries(watchBySectorSorted).map(([sector, stocks]) => (
                 <details key={sector} open>
                   <summary style={{ cursor: "pointer", fontWeight: 600, color: "var(--muted)", marginBottom: "0.35rem" }}>{sector}</summary>
@@ -164,7 +351,8 @@ export default function App() {
                       let bg = "rgba(142,160,191,0.08)";
                       let border = "rgba(142,160,191,0.35)";
                       let biasLabel = "";
-                      let moveLabel: string | null = null;
+                      let expectedMoveLabel: string | null = null;
+                      let actualMoveLabel: string | null = null;
                       let confLabel: string | null = null;
                       if (q && "error" in q) {
                         bg = "rgba(239,68,68,0.08)";
@@ -180,12 +368,14 @@ export default function App() {
                         }
                         biasLabel = q.bias === "bullish" ? "Bullish" : q.bias === "bearish" ? "Bearish" : "Neutral";
                         const p = q.predicted_move_pct;
-                        moveLabel =
+                        expectedMoveLabel =
                           q.bias === "bullish"
-                            ? `expected up ${Math.abs(p).toFixed(2)}%`
+                            ? `expected up +${Math.abs(p).toFixed(2)}%`
                             : q.bias === "bearish"
-                              ? `expected down ${Math.abs(p).toFixed(2)}%`
+                              ? `expected down -${Math.abs(p).toFixed(2)}%`
                               : `expected ${p >= 0 ? "+" : ""}${p.toFixed(2)}%`;
+                        const a = q.actual_last_move_pct;
+                        actualMoveLabel = `actual ${a >= 0 ? "+" : ""}${a.toFixed(2)}%`;
                         confLabel = `Confidence ${q.confidence_score.toFixed(1)}%`;
                       } else {
                         biasLabel = "click to load";
@@ -211,7 +401,12 @@ export default function App() {
                           <div className="mono" style={{ fontWeight: 700 }}>{s}</div>
                           <div style={{ fontSize: "0.72rem", color: "var(--muted)", lineHeight: 1.35 }}>
                             <div>{biasLabel}</div>
-                            {moveLabel !== null && <div className="mono">{moveLabel}</div>}
+                            {expectedMoveLabel !== null && actualMoveLabel !== null && (
+                              <div className="mono" style={{ display: "flex", justifyContent: "space-between", gap: "0.45rem" }}>
+                                <span>{expectedMoveLabel}</span>
+                                <span>{actualMoveLabel}</span>
+                              </div>
+                            )}
                             {confLabel !== null && <div className="mono">{confLabel}</div>}
                           </div>
                         </button>
